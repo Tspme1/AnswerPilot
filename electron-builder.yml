@@ -1,0 +1,30 @@
+appId: com.answerpilot.studio
+productName: AnswerPilot
+directories:
+  output: release
+files:
+  - dist-web/**/*
+  - dist-electron/**/*
+  - assets/icon.ico
+  - assets/icon.png
+  - package.json
+  - "!data/**"
+extraResources:
+  - from: backend/runtime-pack
+    to: backend
+    filter:
+      - "**/*"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: assets/icon.ico
+    to: assets/icon.ico
+  - from: assets/icon.png
+    to: assets/icon.png
+win:
+  icon: assets/icon.ico
+  target:
+    - target: zip
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-win-${arch}-portable.${ext}
+compression: normal

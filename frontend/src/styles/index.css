@@ -1,0 +1,161 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-size: 15px;
+    font-family: 'Plus Jakarta Sans Variable', 'Noto Sans SC', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-optical-sizing: auto;
+    letter-spacing: 0.01em;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  /* Hide space-eating browser number spinners so 2-decimal numbers never clip */
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='number'] {
+    -moz-appearance: textfield;
+  }
+
+  body.transparent-window {
+    background: transparent !important;
+    overflow: hidden;
+  }
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag,
+.app-no-drag * {
+  -webkit-app-region: no-drag;
+}
+
+body.modal-open .app-drag {
+  -webkit-app-region: no-drag !important;
+}
+
+/* Modern Frost Aurora Background (Light & Dark) */
+.aurora-canvas {
+  background-color: #eef3fb;
+  background-image:
+    radial-gradient(at 8% 6%, rgba(99, 102, 241, 0.22) 0px, transparent 46%),
+    radial-gradient(at 92% 10%, rgba(56, 189, 248, 0.22) 0px, transparent 44%),
+    radial-gradient(at 80% 92%, rgba(168, 85, 247, 0.16) 0px, transparent 48%),
+    radial-gradient(at 15% 88%, rgba(45, 212, 191, 0.14) 0px, transparent 46%);
+}
+
+.dark .aurora-canvas {
+  background-color: #0b1120;
+  background-image:
+    radial-gradient(at 8% 8%, rgba(99, 102, 241, 0.22) 0px, transparent 46%),
+    radial-gradient(at 92% 14%, rgba(14, 165, 233, 0.18) 0px, transparent 44%),
+    radial-gradient(at 78% 92%, rgba(139, 92, 246, 0.18) 0px, transparent 48%);
+}
+
+/* Signature Frost Glass Card & Chrome */
+.glass-card {
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 10px 30px -10px rgba(30, 41, 59, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.dark .glass-card {
+  background: rgba(15, 23, 42, 0.68);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow:
+    0 12px 32px -10px rgba(2, 6, 23, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.glass-chrome {
+  background: rgba(255, 255, 255, 0.64);
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+}
+
+.dark .glass-chrome {
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+
+.glass-sub {
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(226, 232, 240, 0.8);
+}
+
+.dark .glass-sub {
+  background: rgba(30, 41, 59, 0.55);
+  border: 1px solid rgba(71, 85, 105, 0.45);
+}
+
+/* Crisp custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.3);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(79, 70, 229, 0.55);
+}
+
+/* Subtle studio dot grid backdrop for preview canvas */
+.studio-grid {
+  background-image: radial-gradient(rgba(99, 102, 241, 0.18) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.dark .studio-grid {
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.5);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

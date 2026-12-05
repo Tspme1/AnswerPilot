@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnswerPilot 三工况仿真测试靶场</title>
+  <style>
+    :root { --bg:#f5f7fa; --card:#fff; --border:#e2e8f0; --primary:#4f46e5; --text:#0f172a; --muted:#64748b; }
+    * { box-sizing: border-box; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); padding:24px; }
+    .container { max-width:920px; margin:0 auto; }
+    .tabs { display:flex; gap:8px; margin-bottom:20px; background:#e2e8f0; padding:6px; border-radius:14px; }
+    .tab { flex:1; border:none; background:transparent; padding:10px 14px; border-radius:10px; font-weight:700; cursor:pointer; color:#475569; }
+    .tab.active { background:#fff; color:var(--primary); box-shadow:0 2px 8px rgba(15,23,42,.08); }
+    .panel { display:none; background:var(--card); border:1px solid var(--border); border-radius:18px; padding:24px; box-shadow:0 4px 20px rgba(15,23,42,.04); }
+    .panel.active { display:block; }
+    .q-box { border:1px solid #e2e8f0; border-radius:14px; padding:20px; margin-bottom:18px; background:#fafcff; }
+    .q-title { font-size:17px; font-weight:700; margin:0 0 14px; line-height:1.5; }
+    .tag { display:inline-block; font-size:12px; padding:2px 8px; border-radius:6px; background:#eef2ff; color:var(--primary); margin-right:8px; }
+    .opt { display:flex; align-items:center; gap:10px; padding:12px 16px; border:1.5px solid #e2e8f0; border-radius:10px; margin-bottom:10px; background:#fff; cursor:pointer; font-size:15px; transition:.15s; }
+    .opt:hover { border-color:#a5b4fc; background:#f8faff; }
+    .opt.selected { border-color:var(--primary); background:#eef2ff; color:#312e81; font-weight:600; }
+    .btn { border:none; background:var(--primary); color:#fff; padding:10px 22px; border-radius:10px; font-weight:700; cursor:pointer; font-size:14px; }
+    .btn:hover { background:#4338ca; }
+    .btn-ghost { background:#f1f5f9; color:#334155; }
+    .video-stage { position:relative; height:420px; border-radius:16px; overflow:hidden; background:#0f172a; }
+    .popup-modal { display:none; position:absolute; inset:28px; background:#fff; border-radius:16px; padding:22px; box-shadow:0 20px 50px rgba(0,0,0,.35); overflow:auto; }
+    .popup-modal.show { display:block; }
+    .exam-scroll { height:560px; overflow-y:auto; padding-right:10px; }
+    .score-bar { display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; padding:12px 16px; background:#f8fafc; border-radius:12px; border:1px solid #e2e8f0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 style="margin:0 0 6px;font-size:22px;">🎯 AnswerPilot 三工况仿真测试靶场</h1>
+    <p style="margin:0 0 18px;color:var(--muted);font-size:13px;">用于在真实桌面上无风险验证连续刷题、网课随机弹窗（带动态视频背景）和整页长试卷自动滚轮翻页。</p>
+
+    <div class="tabs">
+      <button class="tab active" onclick="switchTab('continuous', this)">① 连续即时模式</button>
+      <button class="tab" onclick="switchTab('popup', this)">② 网课随机弹窗模式</button>
+      <button class="tab" onclick="switchTab('exam', this)">③ 试卷整页滚轮模式 (10题)</button>
+    </div>
+
+    <!-- 1. Continuous -->
+    <div id="tab-continuous" class="panel active">
+      <div class="score-bar">
+        <span id="c-progress" style="font-weight:700;">进度：第 1 / 5 题</span>
+        <button class="btn btn-ghost" onclick="resetContinuous()">重置题库</button>
+      </div>
+      <div id="c-stage"></div>
+    </div>
+
+    <!-- 2. Popup Watch -->
+    <div id="tab-popup" class="panel">
+      <div class="score-bar">
+        <span>播放状态：<strong id="p-status">视频播放中（动态画布模拟网课画面）</strong></span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-ghost" onclick="triggerPopupNow()">立即弹出随堂题</button>
+          <button class="btn" onclick="toggleAutoPopup(this)">开启每 8 秒随机弹窗</button>
+        </div>
+      </div>
+      <div class="video-stage">
+        <canvas id="videoCanvas" width="870" height="420"></canvas>
+        <div id="popupModal" class="popup-modal"></div>
+      </div>
+    </div>
+
+    <!-- 3. Exam Scroll -->
+    <div id="tab-exam" class="panel">
+      <div class="score-bar">
+        <span id="e-summary" style="font-weight:700;">已作答：0 / 10 题（含单选 + 多选 + 判断混合题型）</span>
+        <button class="btn btn-ghost" onclick="renderExam()">清空重做</button>
+      </div>
+      <div id="examScroll" class="exam-scroll"></div>
+    </div>
+  </div>
+
+  <script>
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('tab-' + id).classList.add('active');
+    }
+
+    const CONTINUOUS_QS = [
+      { type: '单选', stem: '1. 中华人民共和国的首都是哪座城市？', opts: ['A. 上海', 'B. 北京', 'C. 广州', 'D. 深圳'] },
+      { type: '单选', stem: '2. 太阳系中距离太阳最近的行星是？', opts: ['A. 金星', 'B. 地球', 'C. 水星', 'D. 火星'] },
+      { type: '多选', stem: '3. 以下哪些属于常见编程语言？（多选）', opts: ['A. Python', 'B. TypeScript', 'C. Photoshop', 'D. Rust', 'E. Excel'] },
+      { type: '判断', stem: '4. 光在真空中的传播速度约为每秒 30 万公里。', opts: ['正确', '错误'] },
+      { type: '单选', stem: '5. HTTP 协议中表示请求成功的状态码是？', opts: ['A. 404', 'B. 500', 'C. 200', 'D. 302'] }
+    ];
+    let cIdx = 0, cSelected = new Set();
+    function renderContinuous() {
+      const stage = document.getElementById('c-stage');
+      if (cIdx >= CONTINUOUS_QS.length) {
+        document.getElementById('c-progress').textContent = '🎉 全部 5 道题已完成！';
+        stage.innerHTML = '<div class="q-box"><h3>测试题库已全部作答完毕</h3></div>';
+        return;
+      }
+      const q = CONTINUOUS_QS[cIdx];
+      document.getElementById('c-progress').textContent = `进度：第 ${cIdx + 1} / ${CONTINUOUS_QS.length} 题`;
+      stage.innerHTML = `
+        <div class="q-box">
+          <div class="q-title"><span class="tag">${q.type}</span>${q.stem}</div>
+          ${q.opts.map((o, i) => `<div class="opt ${cSelected.has(i)?'selected':''}" onclick="clickContinuousOpt(${i})">${o}</div>`).join('')}
+          ${q.type === '多选' ? `<button class="btn" onclick="nextContinuous()">确认提交并进入下一题</button>` : ''}
+        </div>`;
+    }
+    function clickContinuousOpt(i) {
+      const q = CONTINUOUS_QS[cIdx];
+      if (q.type === '多选') {
+        if (cSelected.has(i)) cSelected.delete(i); else cSelected.add(i);
+        renderContinuous();
+      } else {
+        cSelected = new Set([i]);
+        renderContinuous();
+        setTimeout(() => nextContinuous(), 450);
+      }
+    }
+    function nextContinuous() { cIdx++; cSelected = new Set(); renderContinuous(); }
+    function resetContinuous() { cIdx = 0; cSelected = new Set(); renderContinuous(); }
+    renderContinuous();
+
+    // Animated video background for Popup Watch
+    const canvas = document.getElementById('videoCanvas');
+    const ctx = canvas.getContext('2d');
+    let frame = 0;
+    function drawVideo() {
+      frame++;
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath();
+        ctx.arc(140 + i * 120 + Math.sin(frame / 25 + i) * 35, 210 + Math.cos(frame / 20 + i) * 55, 36, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${(frame + i * 50) % 360}, 70%, 55%, 0.45)`;
+        ctx.fill();
+      }
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 20px Segoe UI';
+      ctx.fillText(`▶ 网课播放画面模拟 · 帧计数 ${frame}`, 28, 44);
+      requestAnimationFrame(drawVideo);
+    }
+    drawVideo();
+
+    const POPUP_QS = [
+      { stem: '【随堂测验】水的化学式是以下哪一项？', opts: ['A. CO2', 'B. H2O', 'C. O2', 'D. NaCl'] },
+      { stem: '【随堂测验】以下哪个数据结构遵循“先进先出(FIFO)”原则？', opts: ['A. 栈 (Stack)', 'B. 队列 (Queue)', 'C. 二叉树', 'D. 哈希表'] }
+    ];
+    let pIdx = 0, pAutoTimer = null, pChoice = -1;
+    function triggerPopupNow() {
+      const q = POPUP_QS[pIdx % POPUP_QS.length];
+      pChoice = -1;
+      const modal = document.getElementById('popupModal');
+      document.getElementById('p-status').textContent = '⚠ 随堂测验弹窗已弹出！';
+      modal.innerHTML = `
+        <div class="q-title"><span class="tag">单选题</span>${q.stem}</div>
+        ${q.opts.map((o, i) => `<div class="opt" id="popt-${i}" onclick="selectPopupOpt(${i})">${o}</div>`).join('')}
+        <button class="btn" onclick="submitPopup()">提交答案</button>
+      `;
+      modal.classList.add('show');
+    }
+    function selectPopupOpt(i) {
+      pChoice = i;
+      document.querySelectorAll('#popupModal .opt').forEach((el, idx) => el.classList.toggle('selected', idx === i));
+    }
+    function submitPopup() {
+      document.getElementById('popupModal').classList.remove('show');
+      document.getElementById('p-status').textContent = `✅ 第 ${pIdx + 1} 次弹窗已提交，恢复视频播放`;
+      pIdx++;
+    }
+    function toggleAutoPopup(btn) {
+      if (pAutoTimer) {
+        clearInterval(pAutoTimer); pAutoTimer = null; btn.textContent = '开启每 8 秒随机弹窗';
+      } else {
+        btn.textContent = '停止自动弹窗';
+        pAutoTimer = setInterval(() => {
+          if (!document.getElementById('popupModal').classList.contains('show')) triggerPopupNow();
+        }, 8000);
+      }
+    }
+
+    // 10-question scrollable exam
+    const EXAM_QS = [
+      { type: '单选', stem: '1. 计算机内存 RAM 的中文全称是？', opts: ['A. 只读存储器', 'B. 随机存取存储器', 'C. 高速缓冲存储器', 'D. 固态硬盘'] },
+      { type: '判断', stem: '2. 地球绕太阳公转一周大约需要 365 天。', opts: ['正确', '错误'] },
+      { type: '多选', stem: '3. 以下属于中国四大发明的有哪些？（多选）', opts: ['A. 造纸术', 'B. 指南针', 'C. 蒸汽机', 'D. 火药', 'E. 活字印刷术'] },
+      { type: '单选', stem: '4. TCP 协议位于 OSI 七层模型的哪一层？', opts: ['A. 应用层', 'B. 传输层', 'C. 网络层', 'D. 数据链路层'] },
+      { type: '单选', stem: '5. 在 RGB 颜色模型中，(255, 0, 0) 代表什么颜色？', opts: ['A. 蓝色', 'B. 绿色', 'C. 红色', 'D. 黄色'] },
+      { type: '判断', stem: '6. 整数 2 是最小的质数（素数）。', opts: ['正确', '错误'] },
+      { type: '单选', stem: '7. 世界上面积最大的海洋是？', opts: ['A. 大西洋', 'B. 印度洋', 'C. 太平洋', 'D. 北冰洋'] },
+      { type: '多选', stem: '8. 以下哪些属于常见的关系型数据库？（多选）', opts: ['A. MySQL', 'B. PostgreSQL', 'C. Redis', 'D. SQLite'] },
+      { type: '单选', stem: '9. 二进制数 1010 转换为十进制等于？', opts: ['A. 8', 'B. 10', 'C. 12', 'D. 14'] },
+      { type: '判断', stem: '10. 在标准大气压下，纯净水的沸点是 100 摄氏度。', opts: ['正确', '错误'] }
+    ];
+    let examState = {};
+    function renderExam() {
+      examState = {};
+      const box = document.getElementById('examScroll');
+      box.innerHTML = EXAM_QS.map((q, qi) => `
+        <div class="q-box" id="eq-${qi}">
+          <div class="q-title"><span class="tag">${q.type}</span>${q.stem}</div>
+          ${q.opts.map((o, oi) => `<div class="opt" id="eq-${qi}-o-${oi}" onclick="toggleExamOpt(${qi}, ${oi})">${o}</div>`).join('')}
+        </div>
+      `).join('') + '<div style="text-align:center;padding:18px;color:#64748b;">—— 试卷已到达底部，请核对后手动交卷 ——</div>';
+      updateExamCount();
+    }
+    function toggleExamOpt(qi, oi) {
+      const q = EXAM_QS[qi];
+      if (!examState[qi]) examState[qi] = new Set();
+      if (q.type === '多选') {
+        if (examState[qi].has(oi)) examState[qi].delete(oi); else examState[qi].add(oi);
+      } else {
+        examState[qi] = new Set([oi]);
+      }
+      q.opts.forEach((_, idx) => {
+        document.getElementById(`eq-${qi}-o-${idx}`).classList.toggle('selected', examState[qi].has(idx));
+      });
+      updateExamCount();
+    }
+    function updateExamCount() {
+      const done = Object.values(examState).filter(s => s.size > 0).length;
+      document.getElementById('e-summary').textContent = `已作答：${done} / ${EXAM_QS.length} 题（含单选 + 多选 + 判断混合题型）`;
+    }
+    renderExam();
+  </script>
+</body>
+</html>

@@ -1,0 +1,33 @@
+# User local data, API keys, profiles, and screenshot history (NEVER commit!)
+data/
+*.key
+*.pem
+.env
+.env.*
+
+# Node / Electron / Vite build artifacts
+node_modules/
+dist-web/
+dist-electron/
+release/
+
+# Python environments, caches, and packaging staging
+backend/.venv/
+backend/runtime-pack/
+backend/dist/
+backend/build/
+backend/*.spec
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Offline OCR weights (>50MB each; bundled in GitHub Release portable ZIP rather than Git repo)
+backend/models/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

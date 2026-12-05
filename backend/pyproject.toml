@@ -1,0 +1,10 @@
+[project]
+name = "answerpilot-backend"
+version = "1.0.0"
+description = "AnswerPilot Python 3.11 OCR, LLM and automation backend engine"
+requires-python = ">=3.11,<3.13"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
