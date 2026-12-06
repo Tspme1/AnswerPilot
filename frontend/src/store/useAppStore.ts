@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api, getWsUrl, setBackendUrl } from '@/lib/api';
+import { playErrorSound, playSuccessSound } from '@/lib/sound';
 import type {
   AppSettings,
   EngineStateSnapshot,
@@ -163,6 +164,15 @@ export const useAppStore = create<AppStoreState>((set, get) => {
             }));
           } else if (msg.type === 'toast') {
             get().pushToast(msg.data.type || 'info', msg.data.message || '');
+          } else if (msg.type === 'sound') {
+            const st = get().settings;
+            if (st && st.sound_enabled === false) return;
+            const vol = st?.sound_volume ?? 0.7;
+            if (msg.data?.kind === 'error') {
+              playErrorSound(vol);
+            } else if (msg.data?.kind === 'success') {
+              playSuccessSound(vol);
+            }
           } else if (msg.type === 'click_pulse') {
             window.answerPilot?.showClickPulse(msg.data);
           } else if (msg.type === 'clear_pulse') {

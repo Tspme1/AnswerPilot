@@ -31,7 +31,7 @@ def create_app(store: ConfigStore | None = None) -> FastAPI:
         yield
         orchestrator.stop("后端服务关闭")
 
-    app = FastAPI(title="AnswerPilot Engine", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="AnswerPilot Engine", version="1.0.1", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],

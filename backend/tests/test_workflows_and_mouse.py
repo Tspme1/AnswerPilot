@@ -303,4 +303,234 @@ def test_exam_click_once_relocate_once_handles_shift_and_vanished_question(tmp_p
     assert q3.skipped_reason and "跳过" in q3.skipped_reason
 
 
+def test_secondary_monitor_negative_coords_no_false_failsafe_and_move_away():
+    from app.engines import mouse_controller as mc_mod
+    from app.engines.mouse_controller import MouseController
+    from app.models.schemas import AppSettings, ClickMotionMode, Rect
+
+    ctrl = MouseController()
+    orig_pos = mc_mod.pyautogui.position
+    orig_move = mc_mod.pyautogui.moveTo
+    orig_vbounds = mc_mod._get_virtual_screen_bounds
+    moved_to = []
+
+    try:
+        # Left secondary monitor has negative X/Y coordinates (-1920..0, -200..880)
+        mc_mod.pyautogui.position = lambda: (-960, -100)
+        ctrl._check_failsafe()  # MUST NOT raise InterruptedError!
+
+        # Primary monitor top-left corner [0..2, 0..2] MUST still raise InterruptedError
+        mc_mod.pyautogui.position = lambda: (1, 1)
+        try:
+            ctrl._check_failsafe()
+            assert False, "Expected primary top-left corner to trigger failsafe"
+        except InterruptedError:
+            pass
+
+        ctrl.abort_event.clear()
+        # Virtual bounds spanning secondary (-1920, -200) + primary (1920, 1080) -> total (3840 x 1280)
+        mc_mod._get_virtual_screen_bounds = lambda: (-1920, -200, 3840, 1280)
+        mc_mod.pyautogui.position = lambda: (-960, 100)
+        mc_mod.pyautogui.moveTo = lambda x, y: moved_to.append((x, y))
+
+        sec_region = Rect(x1=-1600, y1=-100, x2=-800, y2=400)
+        settings = AppSettings(
+            click_motion_mode=ClickMotionMode.FAST_TELEPORT,
+            mouse_move_away_after_click=True,
+        )
+        ctrl.move_away_from_region(sec_region, settings)
+        assert len(moved_to) == 1
+        px, py = moved_to[0]
+        # Parked just outside sec_region.x2 (-800 + 18..45), NOT clamped to >= 0!
+        assert -785 <= px <= -750
+        assert -170 <= py <= 1050
+    finally:
+        mc_mod.pyautogui.position = orig_pos
+        mc_mod.pyautogui.moveTo = orig_move
+        mc_mod._get_virtual_screen_bounds = orig_vbounds
+
+
+def test_continuous_mode_hard_stops_with_error_after_two_stuck_solves(tmp_path):
+    from PIL import Image, ImageDraw
+    from app.core.config_store import ConfigStore
+    from app.engines import workflows as wf_mod
+    from app.engines.workflows import WorkflowOrchestrator
+    from app.models.schemas import EngineStatus, OCRResult, Rect, SolvedQuestion
+
+    store = ConfigStore(tmp_path)
+    profile = store.get_active_profile()
+    profile.question_region = Rect(x1=0, y1=0, x2=240, y2=160)
+    profile.wait_for_change = True
+    profile.loop_delay = 0.2
+    store.upsert_profile(profile)
+
+    events = []
+    orch = WorkflowOrchestrator(store, emit_event=lambda ev, data: events.append((ev, data)))
+    orch._sleep_interruptible = lambda _sec: True
+    orch.mouse.click_rect = lambda rect, _s, label="": (120, 80)
+    orch.mouse.move_away_from_region = lambda _r, _s: None
+
+    # Create two images with slightly shifted corner pixels (e.g. ticking timer -> SSIM < 0.98)
+    def make_frame(tick: int) -> Image.Image:
+        img = Image.new("RGB", (240, 160), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([10, 10, 220, 40], fill=(20 + tick * 60, 30, 40))
+        return img
+
+    frames = [make_frame(0), make_frame(1), make_frame(1), make_frame(2)]
+    idx_box = {"i": 0}
+    orig_capture = wf_mod.capture_region
+
+    def fake_capture(_rect):
+        i = min(idx_box["i"], len(frames) - 1)
+        idx_box["i"] += 1
+        return frames[i]
+
+    wf_mod.capture_region = fake_capture
+
+    solve_calls = {"n": 0}
+
+    def fake_solve(_img, _region, _prof, _set, **_kw):
+        solve_calls["n"] += 1
+        q = SolvedQuestion(
+            question_index=1,
+            stem="1. 马克思指出全部哲学重大的基本问题是？",
+            options=["A. 物质和意识的关系", "B. 思维和存在的关系"],
+            answers=["B"],
+            target_boxes=[Rect(x1=10, y1=60, x2=100, y2=90)],
+        )
+        return OCRResult(provider="fake", full_text=q.stem, blocks=[]), [q], ""
+
+    orch.solve_capture = fake_solve
+    try:
+        orch._run_loop()
+    finally:
+        wf_mod.capture_region = orig_capture
+
+    assert solve_calls["n"] == 2
+    assert orch.status == EngineStatus.ERROR
+    assert orch.metrics.errors == 1
+    assert any(ev == "toast" and d.get("type") == "error" for ev, d in events)
+    assert any(ev == "sound" and d.get("kind") == "error" for ev, d in events)
+
+
+def test_continuous_mode_hard_stops_after_two_empty_answers(tmp_path):
+    from PIL import Image, ImageDraw
+    from app.core.config_store import ConfigStore
+    from app.engines import workflows as wf_mod
+    from app.engines.workflows import WorkflowOrchestrator
+    from app.models.schemas import EngineStatus, OCRResult, Rect, SolvedQuestion
+
+    store = ConfigStore(tmp_path)
+    profile = store.get_active_profile()
+    profile.question_region = Rect(x1=0, y1=0, x2=240, y2=160)
+    profile.wait_for_change = False
+    profile.loop_delay = 0.2
+    store.upsert_profile(profile)
+
+    orch = WorkflowOrchestrator(store, emit_event=lambda *_a, **_kw: None)
+    orch._sleep_interruptible = lambda _sec: True
+    orch.mouse.move_away_from_region = lambda _r, _s: None
+
+    counter = {"i": 0}
+    orig_capture = wf_mod.capture_region
+
+    def fake_capture(_rect):
+        counter["i"] += 1
+        img = Image.new("RGB", (240, 160), (255, 255, 255))
+        ImageDraw.Draw(img).rectangle([0, 0, 200, 100], fill=(counter["i"] * 90, 20, 20))
+        return img
+
+    wf_mod.capture_region = fake_capture
+    solve_calls = {"n": 0}
+
+    def fake_solve(_img, _region, _prof, _set, **_kw):
+        solve_calls["n"] += 1
+        q = SolvedQuestion(question_index=1, stem=f"乱码文本 {solve_calls['n']}", answers=[])
+        return OCRResult(provider="fake", full_text="", blocks=[]), [q], ""
+
+    orch.solve_capture = fake_solve
+    try:
+        orch._run_loop()
+    finally:
+        wf_mod.capture_region = orig_capture
+
+    assert solve_calls["n"] == 2
+    assert orch.status == EngineStatus.ERROR
+    assert orch.metrics.errors == 1
+
+
+def test_popup_watch_mode_hard_stops_after_two_stuck_solves_despite_video_motion(tmp_path):
+    from PIL import Image, ImageDraw
+    from app.core.config_store import ConfigStore
+    from app.engines import workflows as wf_mod
+    from app.engines.workflows import WorkflowOrchestrator
+    from app.models.schemas import EngineStatus, OCRResult, Rect, SolvedQuestion, WorkMode
+
+    store = ConfigStore(tmp_path)
+    profile = store.get_active_profile()
+    profile.work_mode = WorkMode.POPUP_WATCH
+    profile.question_region = Rect(x1=0, y1=0, x2=300, y2=200)
+    store.upsert_profile(profile)
+
+    events = []
+    orch = WorkflowOrchestrator(store, emit_event=lambda ev, data: events.append((ev, data)))
+    orch._sleep_interruptible = lambda _sec: True
+    orch.mouse.click_rect = lambda rect, _s, label="": (100, 80)
+    orch.mouse.move_away_from_region = lambda _r, _s: None
+
+    # Video plays behind popup (SSIM drops < 0.90), and OCR jitters by 1 punctuation character
+    frame_idx = {"i": 0}
+    orig_capture = wf_mod.capture_region
+
+    def fake_capture(_rect):
+        frame_idx["i"] += 1
+        img = Image.new("RGB", (300, 200), (frame_idx["i"] * 40 % 255, 50, 80))
+        ImageDraw.Draw(img).rectangle([20, 20, 250, 150], fill=(255, 255, 255))
+        return img
+
+    wf_mod.capture_region = fake_capture
+
+    class FakePaddle:
+        def __init__(self):
+            self.calls = 0
+
+        def recognize(self, image, need_location=True, origin_rect=None):
+            self.calls += 1
+            punct = "?" if self.calls % 2 == 1 else "？"
+            return OCRResult(
+                provider="fake_paddle",
+                full_text=f"随堂测验：水的化学式是什么{punct}\nA. H2O\nB. CO2",
+                has_location=True,
+                blocks=[],
+            )
+
+    orch.ocr_manager.get_paddle = lambda _s: FakePaddle()
+    solve_calls = {"n": 0}
+
+    def fake_solve(_img, _region, _prof, _set, **_kw):
+        solve_calls["n"] += 1
+        q = SolvedQuestion(
+            question_index=1,
+            stem="随堂测验：水的化学式是什么？",
+            options=["A. H2O", "B. CO2"],
+            answers=["A"],
+            target_boxes=[Rect(x1=30, y1=80, x2=120, y2=110)],
+        )
+        return OCRResult(provider="fake", full_text=q.stem, blocks=[]), [q], ""
+
+    orch.solve_capture = fake_solve
+    try:
+        orch._run_loop()
+    finally:
+        wf_mod.capture_region = orig_capture
+
+    assert solve_calls["n"] == 2
+    assert orch.status == EngineStatus.ERROR
+    assert orch.metrics.errors == 1
+    assert any(ev == "toast" and d.get("type") == "error" for ev, d in events)
+    assert any(ev == "sound" and d.get("kind") == "error" for ev, d in events)
+
+
+
 

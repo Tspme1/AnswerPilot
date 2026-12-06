@@ -56,13 +56,20 @@ if (!gotTheLock) {
 
 let mainWindow: BrowserWindow | null = null;
 let miniWindow: BrowserWindow | null = null;
-let overlayWindow: BrowserWindow | null = null;
+const overlayWindows = new Map<number, BrowserWindow>();
 let tray: Tray | null = null;
 let backendProcess: ChildProcess | null = null;
 let isQuitting = false;
 let hasShownTrayHint = false;
 let isInstallingGpu = false;
 let lastGpuInstallMessage = '';
+
+interface LocalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 interface OverlaySelectionPayload {
   targetKey: string;
@@ -72,7 +79,11 @@ interface OverlaySelectionPayload {
     label: string;
     color: string;
     rect: { x1: number; y1: number; x2: number; y2: number };
+    localRect?: LocalRect;
   }>;
+  displayId?: number;
+  displayLabel?: string;
+  multiDisplay?: boolean;
   scaleFactor: number;
   screenBounds: { x: number; y: number; width: number; height: number };
 }
@@ -420,13 +431,11 @@ function doesMainWindowOverlapRect(rect: { x1: number; y1: number; x2: number; y
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) {
     return false;
   }
-  const b = mainWindow.getBounds();
-  const display = screen.getDisplayMatching(b);
-  const sf = display.scaleFactor || 1;
-  const wx1 = b.x * sf;
-  const wy1 = b.y * sf;
-  const wx2 = (b.x + b.width) * sf;
-  const wy2 = (b.y + b.height) * sf;
+  const phys = screen.dipToScreenRect(mainWindow, mainWindow.getBounds());
+  const wx1 = phys.x;
+  const wy1 = phys.y;
+  const wx2 = phys.x + phys.width;
+  const wy2 = phys.y + phys.height;
   return wx1 < rect.x2 && wx2 > rect.x1 && wy1 < rect.y2 && wy2 > rect.y1;
 }
 
@@ -559,9 +568,8 @@ function createMiniWindow(): BrowserWindow {
   return win;
 }
 
-function createOverlayWindow(): BrowserWindow {
-  const primary = screen.getPrimaryDisplay();
-  const { x, y, width, height } = primary.bounds;
+function createOverlayWindowForDisplay(display: Electron.Display): BrowserWindow {
+  const { x, y, width, height } = display.bounds;
 
   const win = new BrowserWindow({
     x,
@@ -586,20 +594,72 @@ function createOverlayWindow(): BrowserWindow {
 
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setIgnoreMouseEvents(true, { forward: true });
+  win.setBounds(display.bounds);
   win.loadURL(getAppUrl('/overlay'));
   win.on('closed', () => {
-    overlayWindow = null;
+    overlayWindows.delete(display.id);
   });
   return win;
 }
 
-function ensureOverlayReady(): BrowserWindow {
-  if (!overlayWindow || overlayWindow.isDestroyed()) {
-    overlayWindow = createOverlayWindow();
+function waitForWindowLoaded(win: BrowserWindow): Promise<void> {
+  if (!win.webContents.isLoadingMainFrame()) {
+    return Promise.resolve();
   }
-  const primary = screen.getPrimaryDisplay();
-  overlayWindow.setBounds(primary.bounds);
-  return overlayWindow;
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    win.webContents.once('did-finish-load', done);
+    setTimeout(done, 2500);
+  });
+}
+
+async function ensureOverlaysReady(): Promise<Map<number, BrowserWindow>> {
+  const displays = screen.getAllDisplays();
+  const activeIds = new Set(displays.map((d) => d.id));
+
+  for (const [id, win] of Array.from(overlayWindows.entries())) {
+    if (!activeIds.has(id) || win.isDestroyed()) {
+      if (!win.isDestroyed()) win.destroy();
+      overlayWindows.delete(id);
+    }
+  }
+
+  const loadWaits: Promise<void>[] = [];
+  for (const display of displays) {
+    let win = overlayWindows.get(display.id);
+    if (!win || win.isDestroyed()) {
+      win = createOverlayWindowForDisplay(display);
+      overlayWindows.set(display.id, win);
+    }
+    win.setBounds(display.bounds);
+    if (win.webContents.isLoadingMainFrame()) {
+      loadWaits.push(waitForWindowLoaded(win));
+    }
+  }
+
+  if (loadWaits.length > 0) {
+    await Promise.all(loadWaits);
+  }
+  return overlayWindows;
+}
+
+function projectPhysRectToDisplayLocal(
+  win: BrowserWindow,
+  display: Electron.Display,
+  rect: { x1: number; y1: number; x2: number; y2: number }
+): LocalRect {
+  const dip = screen.screenToDipRect(win, {
+    x: Math.round(rect.x1),
+    y: Math.round(rect.y1),
+    width: Math.max(1, Math.round(rect.x2 - rect.x1)),
+    height: Math.max(1, Math.round(rect.y2 - rect.y1)),
+  });
+  return {
+    x: dip.x - display.bounds.x,
+    y: dip.y - display.bounds.y,
+    width: dip.width,
+    height: dip.height,
+  };
 }
 
 function registerGlobalHotkeys(): void {
@@ -680,9 +740,14 @@ function setupIpc(): void {
 
   ipcMain.handle(
     'overlay:start-select',
-    async (_event, payload: Omit<OverlaySelectionPayload, 'scaleFactor' | 'screenBounds'>) => {
-      const primary = screen.getPrimaryDisplay();
-      const ov = ensureOverlayReady();
+    async (
+      _event,
+      payload: Omit<OverlaySelectionPayload, 'scaleFactor' | 'screenBounds' | 'displayId' | 'displayLabel' | 'multiDisplay'>
+    ) => {
+      const ovMap = await ensureOverlaysReady();
+      const displays = screen.getAllDisplays();
+      const primaryId = screen.getPrimaryDisplay().id;
+      const cursorDisplayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
       const wasMainVisible = mainWindow?.isVisible() ?? false;
 
       if (wasMainVisible) {
@@ -692,17 +757,45 @@ function setupIpc(): void {
 
       await new Promise((r) => setTimeout(r, 120));
 
-      ov.setIgnoreMouseEvents(false);
-      ov.setFocusable(true);
-      ov.show();
-      ov.focus();
+      displays.forEach((display, idx) => {
+        const ov = ovMap.get(display.id);
+        if (!ov || ov.isDestroyed()) return;
+        ov.setBounds(display.bounds);
+        ov.setIgnoreMouseEvents(false);
+        ov.setFocusable(true);
+        ov.show();
+        // Re-apply bounds after show() so mixed-DPI secondary displays never snap to primary DPI dimensions
+        ov.setBounds(display.bounds);
 
-      const fullPayload: OverlaySelectionPayload = {
-        ...payload,
-        scaleFactor: primary.scaleFactor,
-        screenBounds: primary.bounds,
-      };
-      ov.webContents.send('overlay:enter-select', fullPayload);
+        const projectedRegions = (payload.existingRegions || [])
+          .map((reg) => {
+            const localRect = projectPhysRectToDisplayLocal(ov, display, reg.rect);
+            return { ...reg, localRect };
+          })
+          .filter(
+            (reg) =>
+              reg.localRect.x + reg.localRect.width > 0 &&
+              reg.localRect.y + reg.localRect.height > 0 &&
+              reg.localRect.x < display.bounds.width &&
+              reg.localRect.y < display.bounds.height
+          );
+
+        const fullPayload: OverlaySelectionPayload = {
+          ...payload,
+          existingRegions: projectedRegions,
+          displayId: display.id,
+          displayLabel: display.id === primaryId ? '主屏' : `副屏 ${idx + 1}`,
+          multiDisplay: displays.length > 1,
+          scaleFactor: display.scaleFactor,
+          screenBounds: display.bounds,
+        };
+        ov.webContents.send('overlay:enter-select', fullPayload);
+      });
+
+      const focusWin = ovMap.get(cursorDisplayId) || ovMap.get(primaryId) || displays.map((d) => ovMap.get(d.id)).find(Boolean);
+      if (focusWin && !focusWin.isDestroyed()) {
+        focusWin.focus();
+      }
 
       return new Promise((resolve) => {
         const onDone = async (
@@ -710,24 +803,59 @@ function setupIpc(): void {
           result: {
             cancelled: boolean;
             targetKey: string;
+            displayId?: number;
+            localRect?: LocalRect;
             rect?: { x1: number; y1: number; x2: number; y2: number; dpi_scale?: number };
           }
         ) => {
           ipcMain.removeListener('overlay:select-result', onDone);
-          ov.setIgnoreMouseEvents(true, { forward: true });
-          ov.hide();
+          for (const ov of ovMap.values()) {
+            if (!ov.isDestroyed()) {
+              ov.setIgnoreMouseEvents(true, { forward: true });
+              ov.hide();
+            }
+          }
+
+          let finalRect = result.rect;
+          if (!result.cancelled && result.localRect) {
+            const srcDisplay =
+              displays.find((d) => d.id === result.displayId) || screen.getPrimaryDisplay();
+            const srcWin = ovMap.get(srcDisplay.id) || focusWin || null;
+            const dipRect = {
+              x: Math.round(srcDisplay.bounds.x + result.localRect.x),
+              y: Math.round(srcDisplay.bounds.y + result.localRect.y),
+              width: Math.max(1, Math.round(result.localRect.width)),
+              height: Math.max(1, Math.round(result.localRect.height)),
+            };
+            const phys = srcWin ? screen.dipToScreenRect(srcWin, dipRect) : null;
+            if (phys) {
+              finalRect = {
+                x1: phys.x,
+                y1: phys.y,
+                x2: phys.x + phys.width,
+                y2: phys.y + phys.height,
+                dpi_scale: srcDisplay.scaleFactor,
+              };
+            }
+          }
+
+          const finalResult = {
+            cancelled: result.cancelled,
+            targetKey: result.targetKey,
+            rect: finalRect,
+          };
 
           // Capture clean desktop preview BEFORE showing mainWindow back on top!
-          if (!result.cancelled && result.targetKey === 'question' && result.rect) {
+          if (!finalResult.cancelled && finalResult.targetKey === 'question' && finalResult.rect) {
             await new Promise((r) => setTimeout(r, 90));
-            await postJsonToBackend('/api/screen/preview-region', result.rect);
+            await postJsonToBackend('/api/screen/preview-region', finalResult.rect);
           }
 
           if (wasMainVisible && mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.show();
             mainWindow.focus();
           }
-          resolve(result);
+          resolve(finalResult);
         };
         ipcMain.once('overlay:select-result', onDone);
       });
@@ -745,25 +873,42 @@ function setupIpc(): void {
         label: string;
       }
     ) => {
-      const primary = screen.getPrimaryDisplay();
-      const ov = ensureOverlayReady();
+      const dipPt = screen.screenToDipPoint({
+        x: Math.round(pulseData.x),
+        y: Math.round(pulseData.y),
+      });
+      const targetDisplay = screen.getDisplayNearestPoint(dipPt);
+      let ov = overlayWindows.get(targetDisplay.id);
+      if (!ov || ov.isDestroyed()) {
+        ov = createOverlayWindowForDisplay(targetDisplay);
+        overlayWindows.set(targetDisplay.id, ov);
+      }
+      ov.setBounds(targetDisplay.bounds);
       ov.setIgnoreMouseEvents(true, { forward: true });
       ov.setFocusable(false);
       if (!ov.isVisible()) {
         ov.showInactive();
       }
+      ov.setBounds(targetDisplay.bounds);
+      const localX = dipPt.x - targetDisplay.bounds.x;
+      const localY = dipPt.y - targetDisplay.bounds.y;
+      const localRect = projectPhysRectToDisplayLocal(ov, targetDisplay, pulseData.rect);
       ov.webContents.send('overlay:pulse', {
         ...pulseData,
-        scaleFactor: primary.scaleFactor,
-        screenBounds: primary.bounds,
+        localPoint: { x: localX, y: localY },
+        localRect,
+        scaleFactor: targetDisplay.scaleFactor,
+        screenBounds: targetDisplay.bounds,
       });
     }
   );
 
   ipcMain.on('overlay:hide-pulse', () => {
-    if (overlayWindow && !overlayWindow.isDestroyed()) {
-      overlayWindow.webContents.send('overlay:clear-pulses');
-      overlayWindow.hide();
+    for (const ov of overlayWindows.values()) {
+      if (!ov.isDestroyed()) {
+        ov.webContents.send('overlay:clear-pulses');
+        ov.hide();
+      }
     }
   });
 }
@@ -779,7 +924,14 @@ if (gotTheLock) {
     await ensureBackendRunning();
     mainWindow = createMainWindow();
     miniWindow = createMiniWindow();
-    overlayWindow = createOverlayWindow();
+    await ensureOverlaysReady();
+    screen.on('display-removed', (_event, oldDisplay) => {
+      const ov = overlayWindows.get(oldDisplay.id);
+      if (ov && !ov.isDestroyed()) {
+        ov.destroy();
+      }
+      overlayWindows.delete(oldDisplay.id);
+    });
     registerGlobalHotkeys();
   });
 
@@ -789,6 +941,10 @@ if (gotTheLock) {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    for (const ov of overlayWindows.values()) {
+      if (!ov.isDestroyed()) ov.destroy();
+    }
+    overlayWindows.clear();
     if (tray) {
       tray.destroy();
       tray = null;

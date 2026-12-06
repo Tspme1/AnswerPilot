@@ -74,6 +74,24 @@ def generate_bezier_path(
     return pts
 
 
+def _get_virtual_screen_bounds() -> Tuple[int, int, int, int]:
+    """Return full virtual desktop (left, top, width, height) in physical pixels across all monitors."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        vx = int(user32.GetSystemMetrics(76))   # SM_XVIRTUALSCREEN
+        vy = int(user32.GetSystemMetrics(77))   # SM_YVIRTUALSCREEN
+        vw = int(user32.GetSystemMetrics(78))   # SM_CXVIRTUALSCREEN
+        vh = int(user32.GetSystemMetrics(79))   # SM_CYVIRTUALSCREEN
+        if vw > 0 and vh > 0:
+            return vx, vy, vw, vh
+    except Exception:
+        pass
+    screen_w, screen_h = pyautogui.size()
+    return 0, 0, int(screen_w), int(screen_h)
+
+
 class MouseController:
     """Executes humanized or fast-teleport clicks and smooth wheel scrolling with failsafe."""
 
@@ -89,7 +107,9 @@ class MouseController:
         if self.abort_event.is_set():
             raise InterruptedError("收到急停指令，已中断鼠标操作")
         cx, cy = pyautogui.position()
-        if cx <= 2 and cy <= 2:
+        # Only trigger corner failsafe at primary monitor top-left [0..2, 0..2];
+        # negative coords belong to left/above secondary monitors and must NOT falsely trigger failsafe!
+        if 0 <= cx <= 2 and 0 <= cy <= 2:
             self.abort_event.set()
             raise InterruptedError("鼠标移至屏幕左上角安全急停区，已中止操作")
 
@@ -152,12 +172,16 @@ class MouseController:
             return
         time.sleep(0.04 if settings.click_motion_mode == ClickMotionMode.FAST_TELEPORT else 0.12)
         self._check_failsafe()
-        screen_w, screen_h = pyautogui.size()
-        # Pick a clean parking spot just outside the right or top margin
-        park_x = min(screen_w - 20, region.x2 + random.randint(18, 45))
-        if park_x >= screen_w - 25:
-            park_x = max(20, region.x1 - random.randint(18, 45))
-        park_y = max(30, min(screen_h - 30, region.y1 + random.randint(20, max(25, min(140, region.height)))))
+        vx, vy, vw, vh = _get_virtual_screen_bounds()
+        max_x = vx + vw - 20
+        min_x = vx + 20
+        min_y = vy + 30
+        max_y = vy + vh - 30
+        # Pick a clean parking spot just outside the right or left margin within the full virtual desktop
+        park_x = min(max_x, region.x2 + random.randint(18, 45))
+        if park_x >= vx + vw - 25:
+            park_x = max(min_x, region.x1 - random.randint(18, 45))
+        park_y = max(min_y, min(max_y, region.y1 + random.randint(20, max(25, min(140, region.height)))))
 
         if settings.click_motion_mode == ClickMotionMode.FAST_TELEPORT:
             pyautogui.moveTo(park_x, park_y)

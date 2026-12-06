@@ -16,10 +16,12 @@ import {
   Wand2,
   X,
   BookOpen,
+  Volume2,
 } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import { buildExistingRegions } from '@/components/RegionCalibrationBar';
 import { InfoTooltip } from '@/components/InfoTooltip';
+import { playErrorSound, playSuccessSound } from '@/lib/sound';
 import {
   defaultLocateForRecognition,
   type AppSettings,
@@ -802,7 +804,61 @@ export const ClickControlPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 4. Compact Hotkeys Strip */}
+      {/* 4. Sound Feedback Card */}
+      <div className="glass-card rounded-2xl p-5 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+            <Volume2 className="w-5 h-5 text-indigo-600" />
+            声音提示反馈
+          </h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => playErrorSound(settings.sound_volume ?? 0.7)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-rose-200 bg-rose-50/80 text-rose-700 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300 transition"
+            >
+              试听报错音 (E3 玉石双敲)
+            </button>
+            <button
+              type="button"
+              onClick={() => playSuccessSound(settings.sound_volume ?? 0.7)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-emerald-200 bg-emerald-50/80 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 transition"
+            >
+              试听完成音 (S3 星光琶音)
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 text-sm text-slate-700 dark:text-slate-200">
+          <label className="flex items-center gap-2 cursor-pointer font-medium">
+            <input
+              type="checkbox"
+              checked={settings.sound_enabled ?? true}
+              onChange={(e) => update({ sound_enabled: e.target.checked })}
+              className="w-4 h-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span>启用提示音效（报错 / 卡题停机报警、试卷完成提醒）</span>
+          </label>
+
+          <label className="flex items-center gap-2.5 font-medium">
+            <span>提示音量</span>
+            <input
+              type="range"
+              min={0.1}
+              max={1.0}
+              step={0.05}
+              value={settings.sound_volume ?? 0.7}
+              onChange={(e) => update({ sound_volume: Number(e.target.value) })}
+              className="w-32 accent-indigo-600"
+            />
+            <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400 w-10 text-right">
+              {Math.round((settings.sound_volume ?? 0.7) * 100)}%
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* 5. Compact Hotkeys Strip */}
       <div className="glass-card rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <ShieldAlert className="w-5 h-5 text-rose-500" />

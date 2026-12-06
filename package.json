@@ -1,6 +1,6 @@
 {
   "name": "answerpilot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AnswerPilot — Windows 智能屏幕识别自动答题系统",
   "main": "dist-electron/main.js",
   "scripts": {

@@ -167,6 +167,24 @@ def is_stem_already_answered(
     return False
 
 
+def is_same_question_stuck(
+    prev_fp: str,
+    prev_opt_fp: str,
+    cur_stem: str,
+    cur_options: Optional[List[str]] = None,
+) -> bool:
+    """Check whether the current question is the exact same stuck question as the previous round."""
+    if not prev_fp or len(prev_fp) < 4:
+        return False
+    return is_stem_already_answered(
+        cur_stem,
+        [prev_fp],
+        threshold=0.85,
+        options=cur_options,
+        answered_options_fingerprints=[prev_opt_fp] if prev_opt_fp else None,
+    )
+
+
 def build_effective_post_answer_steps(
     profile: ProfileConfig,
     fallback_submit_delay: float = 0.45,
@@ -551,6 +569,7 @@ class WorkflowOrchestrator:
             self.emit_event("capture_done", {})
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             self._emit_log(f"[单次 OCR] 识别失败：{exc}", level="error")
+            self.emit_event("sound", {"kind": "error"})
             return SingleStepResponse(
                 ok=False,
                 message=f"单次 OCR 失败：{exc}",
@@ -635,6 +654,7 @@ class WorkflowOrchestrator:
         except Exception as exc:
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             self._emit_log(f"[文本解题] 解题失败：{exc}", level="error")
+            self.emit_event("sound", {"kind": "error"})
             return SingleStepResponse(
                 ok=False,
                 message=f"文本解题失败：{exc}",
@@ -717,6 +737,7 @@ class WorkflowOrchestrator:
             self.emit_event("capture_done", {})
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             self._emit_log(f"[单次解题] 解题失败：{exc}", level="error")
+            self.emit_event("sound", {"kind": "error"})
             return SingleStepResponse(
                 ok=False,
                 message=f"单次解题失败：{exc}",
@@ -1068,17 +1089,43 @@ class WorkflowOrchestrator:
         except Exception as exc:
             self.metrics.errors += 1
             self._emit_log(f"引擎执行异常：{exc}", level="error")
+            self.emit_event("toast", {"type": "error", "message": str(exc)})
+            self.emit_event("sound", {"kind": "error"})
             self._set_status(EngineStatus.ERROR, f"运行异常：{str(exc)[:60]}")
             return
         finally:
             if self.status != EngineStatus.ERROR:
                 self._set_status(EngineStatus.IDLE, "自动任务已停止")
 
+    def _check_post_solve_still_stuck(
+        self,
+        region: Rect,
+        settings: AppSettings,
+        solve_img: Image.Image,
+        last_fp: str,
+        last_opt_fp: str,
+    ) -> bool:
+        """Check via zero-cost SSIM or local PaddleOCR whether the screen is still stuck on the same question."""
+        if not self._clear_pulse_if_enabled(settings, 0.06):
+            return False
+        probe = capture_region(region)
+        if compute_image_similarity(solve_img, probe) >= 0.96:
+            return True
+        if self.ocr_manager.paddle_ready or settings.recognition_mode == RecognitionMode.PADDLE_OCR:
+            probe_ocr = self.ocr_manager.get_paddle(settings).recognize(probe, need_location=False)
+            if is_same_question_stuck(last_fp, last_opt_fp, probe_ocr.full_text, None):
+                return True
+        return False
+
     def _run_continuous_mode(self) -> None:
         self._set_status(EngineStatus.RUNNING, "连续即时模式运行中...")
-        self._emit_log("已启动【连续即时模式】自动答题循环（已开启零 Token 画面去重保护）")
+        self._emit_log("已启动【连续即时模式】自动答题循环（已开启零 Token 防重与卡题 2 次强制停机保护）")
 
         last_fp = ""
+        last_opt_fp = ""
+        last_ocr_fp = ""
+        same_q_solve_count = 0
+        consecutive_empty_count = 0
         last_solved_img: Optional[Image.Image] = None
         unchanged_logged = False
 
@@ -1097,6 +1144,22 @@ class WorkflowOrchestrator:
                 break
 
             img = capture_region(region)
+
+            # HARD STUCK GUARD BEFORE ANY NEW SOLVE: after 2 solves of the same question, refuse a 3rd LLM call
+            if same_q_solve_count >= 2:
+                if (
+                    last_solved_img is not None
+                    and compute_image_similarity(img, last_solved_img) >= 0.96
+                ):
+                    raise RuntimeError(
+                        "同一道题连续解答 2 次后画面仍未变化，已强制报错并停止识别（防止重复消耗 Token）"
+                    )
+                if self.ocr_manager.paddle_ready or settings.recognition_mode == RecognitionMode.PADDLE_OCR:
+                    probe_ocr = self.ocr_manager.get_paddle(settings).recognize(img, need_location=False)
+                    if is_same_question_stuck(last_ocr_fp or last_fp, last_opt_fp, probe_ocr.full_text, None):
+                        raise RuntimeError(
+                            "同一道题连续解答 2 次后题目内容仍未变化，已强制报错并停止识别（防止重复消耗 Token）"
+                        )
 
             # ZERO-TOKEN GUARD: if the screenshot hasn't changed since last solved question,
             # DO NOT invoke OCR or LLM at all — wait silently until the page actually updates!
@@ -1132,22 +1195,45 @@ class WorkflowOrchestrator:
                 include_reasoning=settings.auto_include_reasoning,
             )
 
-            # Secondary text-fingerprint check (for pages with ticking clocks where pixels shift slightly)
-            fp = normalize_stem_fingerprint(
-                questions[0].stem if (questions and questions[0].stem) else (ocr_res.full_text if ocr_res else "")
-            )
-            if fp and fp == last_fp:
-                self.metrics.same_streak += 1
+            has_valid_ans = any(bool(q.answers) for q in questions)
+            if not has_valid_ans:
+                consecutive_empty_count += 1
             else:
+                consecutive_empty_count = 0
+
+            # Secondary text-fingerprint check (for pages with ticking clocks where pixels shift slightly)
+            cur_stem = (
+                questions[0].stem
+                if (questions and questions[0].stem)
+                else (ocr_res.full_text if ocr_res else "")
+            )
+            cur_opts = questions[0].options if (questions and questions[0].options) else None
+            fp = normalize_stem_fingerprint(cur_stem)
+            opt_fp = normalize_options_fingerprint(cur_opts)
+            ocr_fp = normalize_stem_fingerprint(ocr_res.full_text if ocr_res else "")
+
+            if is_same_question_stuck(last_fp, last_opt_fp, cur_stem, cur_opts) or (
+                last_ocr_fp and ocr_fp and is_same_question_stuck(last_ocr_fp, "", ocr_res.full_text if ocr_res else "", None)
+            ):
+                same_q_solve_count += 1
+                self.metrics.same_streak = same_q_solve_count
+            else:
+                same_q_solve_count = 1 if (fp or ocr_fp) else 0
                 self.metrics.same_streak = 0
                 last_fp = fp
+                last_opt_fp = opt_fp
+                last_ocr_fp = ocr_fp
             last_solved_img = img
 
-            if self.metrics.same_streak >= profile.same_text_threshold:
-                reason = f"连续 {profile.same_text_threshold} 轮题目内容完全相同，防死循环自动停止"
-                self._emit_log(reason, level="warning")
-                self.emit_event("toast", {"type": "warning", "message": reason})
-                break
+            if consecutive_empty_count >= 2:
+                raise RuntimeError(
+                    "连续 2 次未能识别出有效题目或答案，已强制报错并停止识别（防止无效消耗 Token）"
+                )
+
+            if same_q_solve_count > 2:
+                raise RuntimeError(
+                    "同一道题连续解答 2 次后仍未切换，已强制报错并停止识别（防止重复消耗 Token）"
+                )
 
             # Click answers & configured post-answer actions (submit / close explanation / next)
             clicked = self._click_questions(questions, profile, settings)
@@ -1214,10 +1300,21 @@ class WorkflowOrchestrator:
                 if not self._sleep_interruptible(profile.loop_delay):
                     break
 
+            # Immediately raise & stop if this was the 2nd solve of the same question and it still hasn't moved on
+            if same_q_solve_count >= 2:
+                if self._check_post_solve_still_stuck(region, settings, img, last_ocr_fp or last_fp, last_opt_fp):
+                    raise RuntimeError(
+                        "同一道题连续解答 2 次后仍未切换，已强制报错并停止识别（防止重复消耗 Token）"
+                    )
+
     def _run_popup_watch_mode(self) -> None:
         self._set_status(EngineStatus.WATCHING, "网课弹窗静默监控中（本地零费用监测）...")
         self._emit_log("已启动【网课随机弹窗模式】，使用本地 PaddleOCR 低功耗监控中...")
+        last_popup_ocr_fp = ""
         last_popup_fp = ""
+        last_popup_opt_fp = ""
+        same_popup_solve_count = 0
+        consecutive_empty_count = 0
 
         while not self._stop_event.is_set():
             if not self._wait_if_paused():
@@ -1242,23 +1339,33 @@ class WorkflowOrchestrator:
             )
 
             if not detected:
+                last_popup_ocr_fp = ""
                 last_popup_fp = ""
+                last_popup_opt_fp = ""
+                same_popup_solve_count = 0
+                consecutive_empty_count = 0
                 self._set_status(EngineStatus.WATCHING, "网课静默监控中：未检测到答题弹窗...")
                 if not self._sleep_interruptible(profile.watch_interval):
                     break
                 continue
 
-            cur_fp = normalize_stem_fingerprint(local_ocr.full_text)
-            if last_popup_fp and cur_fp and cur_fp == last_popup_fp:
-                self._set_status(EngineStatus.WATCHING, "同一弹窗尚未关闭，继续等待弹窗消失...")
-                if not self._sleep_interruptible(profile.watch_interval):
-                    break
-                continue
+            cur_ocr_fp = normalize_stem_fingerprint(local_ocr.full_text)
+            is_stuck_popup = bool(
+                (last_popup_ocr_fp and is_same_question_stuck(last_popup_ocr_fp, "", local_ocr.full_text, None))
+                or (last_popup_fp and is_same_question_stuck(last_popup_fp, last_popup_opt_fp, local_ocr.full_text, None))
+            )
+            if is_stuck_popup and same_popup_solve_count >= 2:
+                raise RuntimeError(
+                    "网课弹窗同一题目连续解答 2 次后仍未关闭，已强制报错并停止监控（防止重复消耗 Token）"
+                )
 
             # Popup detected!
             self.metrics.rounds += 1
             t0 = time.perf_counter()
-            self._emit_log(f"检测到随机答题弹窗（{reason}），立即开始解题！", level="success")
+            self._emit_log(
+                f"检测到随机答题弹窗（{reason}{' · 第2次重试' if is_stuck_popup else ''}），立即开始解题！",
+                level="warning" if is_stuck_popup else "success",
+            )
             self._set_status(EngineStatus.RUNNING, f"捕获弹窗题目：{reason}，正在解题...")
 
             preview_b64 = image_to_base64(img, fmt="JPEG", max_width=960, quality=80)
@@ -1274,11 +1381,39 @@ class WorkflowOrchestrator:
                 include_reasoning=settings.auto_include_reasoning,
             )
 
+            has_valid_ans = any(bool(q.answers) for q in questions)
+            if not has_valid_ans:
+                consecutive_empty_count += 1
+            else:
+                consecutive_empty_count = 0
+
+            cur_stem = questions[0].stem if (questions and questions[0].stem) else local_ocr.full_text
+            cur_opts = questions[0].options if (questions and questions[0].options) else None
+            cur_stem_fp = normalize_stem_fingerprint(cur_stem)
+            cur_opt_fp = normalize_options_fingerprint(cur_opts)
+
+            if is_stuck_popup or (last_popup_fp and is_same_question_stuck(last_popup_fp, last_popup_opt_fp, cur_stem, cur_opts)):
+                same_popup_solve_count += 1
+            else:
+                same_popup_solve_count = 1
+                last_popup_ocr_fp = cur_ocr_fp
+                last_popup_fp = cur_stem_fp
+                last_popup_opt_fp = cur_opt_fp
+
+            if consecutive_empty_count >= 2:
+                raise RuntimeError(
+                    "网课弹窗连续 2 次未能识别出有效答案，已强制报错并停止监控（防止无效消耗 Token）"
+                )
+
+            if same_popup_solve_count > 2:
+                raise RuntimeError(
+                    "网课弹窗同一题目连续解答 2 次后仍未关闭，已强制报错并停止监控（防止重复消耗 Token）"
+                )
+
             clicked = self._click_questions(questions, profile, settings)
             if clicked > 0:
                 self._execute_post_answer_actions(profile, settings, region)
             self.mouse.move_away_from_region(region, settings)
-            last_popup_fp = cur_fp
 
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             self.metrics.last_elapsed_ms = elapsed_ms
@@ -1317,16 +1452,14 @@ class WorkflowOrchestrator:
             self._emit_log(f"弹窗答题完成 -> [{ans_str}]，进入弹窗消失冷却监测...", level="success")
             self._broadcast_state()
 
-            # Cooldown: wait for popup to disappear before resuming watch
+            # Cooldown: wait for popup to disappear (ignore background video SSIM changes; verify via OCR!)
             self._set_status(EngineStatus.WATCHING, "等待答题弹窗关闭后恢复监控...")
             if not self._sleep_interruptible(profile.popup_cooldown_sec):
                 break
             cooldown_checks = 0
+            popup_cleared = False
             while cooldown_checks < 6 and not self._stop_event.is_set():
                 probe_img = capture_region(region)
-                if compute_image_similarity(img, probe_img) < 0.90:
-                    last_popup_fp = ""
-                    break
                 probe_ocr = self.ocr_manager.get_paddle(settings).recognize(
                     probe_img, need_location=False
                 )
@@ -1334,11 +1467,20 @@ class WorkflowOrchestrator:
                     probe_ocr.full_text, profile.popup_keywords, profile.popup_min_options
                 )
                 if not still_there:
+                    last_popup_ocr_fp = ""
                     last_popup_fp = ""
+                    last_popup_opt_fp = ""
+                    same_popup_solve_count = 0
+                    popup_cleared = True
                     break
                 cooldown_checks += 1
                 if not self._sleep_interruptible(profile.watch_interval):
                     break
+
+            if not popup_cleared and not self._stop_event.is_set() and same_popup_solve_count >= 2:
+                raise RuntimeError(
+                    "网课弹窗同一题目连续解答 2 次后仍未关闭，已强制报错并停止监控（防止重复消耗 Token）"
+                )
 
     def _run_exam_scroll_mode(self) -> None:
         self._set_status(EngineStatus.RUNNING, "试卷整页滚轮模式运行中...")
@@ -1487,4 +1629,5 @@ class WorkflowOrchestrator:
                 msg = f"试卷已滚动到底部，共自动作答 {self.metrics.answered_questions} 题！请人工复核后提交试卷。"
                 self._emit_log(msg, level="success")
                 self.emit_event("toast", {"type": "success", "message": msg})
+                self.emit_event("sound", {"kind": "success"})
                 break

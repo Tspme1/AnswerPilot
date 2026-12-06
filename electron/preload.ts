@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 export interface SelectionResult {
   cancelled: boolean;
   targetKey: string;
+  displayId?: number;
+  localRect?: { x: number; y: number; width: number; height: number };
   rect?: { x1: number; y1: number; x2: number; y2: number; dpi_scale: number };
 }
 

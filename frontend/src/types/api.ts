@@ -138,6 +138,8 @@ export interface AppSettings {
 
   theme: 'light' | 'dark';
   show_click_overlay: boolean;
+  sound_enabled: boolean;
+  sound_volume: number;
   hotkey_select: string;
   hotkey_toggle: string;
   hotkey_stop: string;
@@ -269,6 +271,8 @@ declare global {
       sendSelectResult: (result: {
         cancelled: boolean;
         targetKey: string;
+        displayId?: number;
+        localRect?: { x: number; y: number; width: number; height: number };
         rect?: Rect;
       }) => void;
       showClickPulse: (pulse: {

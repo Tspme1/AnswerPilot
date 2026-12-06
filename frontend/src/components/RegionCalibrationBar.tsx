@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Crosshair, Plus, Send, Mouse, Check, X } from 'lucide-react';
 import { useAppStore } from '@/store/useAppStore';
 import type { ProfileConfig, Rect } from '@/types/api';
@@ -80,6 +81,57 @@ export function buildExistingRegions(profile: ProfileConfig) {
 export const RegionCalibrationBar: React.FC = () => {
   const { getActiveProfile, saveProfile, pushToast } = useAppStore();
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const addBtnRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number; placement: 'top' | 'bottom' }>({
+    left: 12,
+    top: 12,
+    placement: 'top',
+  });
+
+  const updateMenuPosition = useCallback(() => {
+    const btn = addBtnRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const menuWidth = menuRef.current?.offsetWidth || 280;
+    const placement: 'top' | 'bottom' = rect.top >= 72 ? 'top' : 'bottom';
+    let left = rect.left;
+    left = Math.max(12, Math.min(left, vw - menuWidth - 12));
+    const top = placement === 'top' ? rect.top - 8 : rect.bottom + 8;
+    setMenuPos({ left, top, placement });
+  }, []);
+
+  useEffect(() => {
+    if (!showAddMenu) return;
+    updateMenuPosition();
+    const raf = requestAnimationFrame(updateMenuPosition);
+
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (addBtnRef.current?.contains(target) || menuRef.current?.contains(target)) {
+        return;
+      }
+      setShowAddMenu(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowAddMenu(false);
+    };
+    const onViewportChange = () => setShowAddMenu(false);
+
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('scroll', onViewportChange, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
+    };
+  }, [showAddMenu, updateMenuPosition]);
 
   const profile = getActiveProfile();
   if (!profile) return null;
@@ -239,25 +291,42 @@ export const RegionCalibrationBar: React.FC = () => {
           {availableExtras.length > 0 && (
             <div className="relative">
               <button
-                onClick={() => setShowAddMenu((v) => !v)}
+                ref={addBtnRef}
+                type="button"
+                onClick={() => {
+                  if (!showAddMenu) updateMenuPosition();
+                  setShowAddMenu((v) => !v);
+                }}
                 className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-sm font-semibold text-indigo-700 bg-indigo-500/10 hover:bg-indigo-500/20 dark:text-indigo-300 dark:bg-indigo-500/20 transition"
               >
                 <Plus className="w-4 h-4" />
                 <span>扩展</span>
               </button>
-              {showAddMenu && (
-                <div className="absolute left-0 bottom-full mb-2 z-30 flex items-center gap-1.5 p-2 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-xl">
-                  {availableExtras.map((opt) => (
-                    <button
-                      key={opt}
-                      onClick={() => addOptionLabel(opt)}
-                      className="px-2.5 py-1 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-500/20 transition"
-                    >
-                      +{opt}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {showAddMenu &&
+                createPortal(
+                  <div
+                    ref={menuRef}
+                    style={{
+                      position: 'fixed',
+                      left: `${menuPos.left}px`,
+                      top: `${menuPos.top}px`,
+                      transform: menuPos.placement === 'top' ? 'translateY(-100%)' : undefined,
+                    }}
+                    className="app-no-drag z-[9999] flex items-center gap-1.5 p-2 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xl"
+                  >
+                    {availableExtras.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => addOptionLabel(opt)}
+                        className="px-2.5 py-1 rounded-xl text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-500/20 transition whitespace-nowrap"
+                      >
+                        +{opt}
+                      </button>
+                    ))}
+                  </div>,
+                  document.body
+                )}
             </div>
           )}
         </div>

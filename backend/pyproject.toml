@@ -1,6 +1,6 @@
 [project]
 name = "answerpilot-backend"
-version = "1.0.0"
+version = "1.0.1"
 description = "AnswerPilot Python 3.11 OCR, LLM and automation backend engine"
 requires-python = ">=3.11,<3.13"
 

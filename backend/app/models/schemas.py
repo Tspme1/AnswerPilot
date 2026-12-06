@@ -156,7 +156,7 @@ class ProfileConfig(BaseModel):
     # Continuous mode parameters
     loop_delay: float = Field(default=1.8, ge=0.2, le=30.0)
     wait_for_change: bool = True
-    same_text_threshold: int = Field(default=3, ge=1, le=20)
+    same_text_threshold: int = Field(default=2, ge=1, le=20)
 
     # Online course popup watch parameters
     watch_interval: float = Field(default=2.5, ge=0.5, le=30.0)
@@ -244,6 +244,8 @@ class AppSettings(BaseModel):
     # UI & Hotkeys
     theme: str = "light"
     show_click_overlay: bool = True
+    sound_enabled: bool = True
+    sound_volume: float = Field(default=0.7, ge=0.1, le=1.0)
     hotkey_select: str = "F8"
     hotkey_toggle: str = "F9"
     hotkey_stop: str = "Escape"
